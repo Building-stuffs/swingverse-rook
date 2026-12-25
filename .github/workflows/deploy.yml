@@ -1,8 +1,10 @@
-name: Build and deploy Swingverse (GitHub Pages static scene fix)
+
+name: Build and deploy Swingverse
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
@@ -16,7 +18,10 @@ concurrency:
 
 jobs:
   build:
+    name: Build the complete game
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -26,15 +31,151 @@ jobs:
         with:
           node-version: 24
 
-      - name: Extract source and prepared game assets
+      - name: Extract source and game assets
         shell: bash
         run: |
           set -euo pipefail
+
           test -s Swingverse_Offline_Source.zip
           test -s Swingverse_Offline_Assets.zip
+
           mkdir -p source
+
           unzip -oq Swingverse_Offline_Source.zip -d source
+
           test -s source/swingverse-main/package.json
+
           unzip -oq Swingverse_Offline_Assets.zip -d source/swingverse-main
+
+          test -s source/swingverse-main/package-lock.json
+          test -s source/swingverse-main/out/pack.bin
+          test -s source/swingverse-main/out/sound/crossings.mp3
+
+          for n in {0..15}; do
+            test -s "source/swingverse-main/out/sound/rooftops-${n}.mp3"
+          done
+
+          echo "Source, scene and audio assets extracted successfully."
+
+      - name: Configure static scene delivery
+        shell: bash
+        run: |
+          set -euo pipefail
+
           python3 - <<'PY'
           from pathlib import Path
+          import re
+
+          path = Path('source/swingverse-main/vite.config.js')
+          text = path.read_text()
+
+          # Add a separate output directory for GitHub Pages.
+          if "pages:'pages'" not in text:
+              text, count = re.subn(
+                  r"(?m)^(  edge:'edge')$",
+                  r"\1,\n  pages:'pages'",
+                  text,
+                  count=1
+              )
+
+              if count != 1:
+                  raise SystemExit(
+                      'Could not add GitHub Pages build target.'
+                  )
+
+          # GitHub Pages cannot run the original encrypted POST scene service.
+          old = '__CAPTURE__:capture,__EDGE__:!capture,'
+          new = "__CAPTURE__:capture,__EDGE__:target!=='capture'&&target!=='pages',"
+
+          if new not in text:
+              if old not in text:
+                  raise SystemExit(
+                      'Could not locate original scene delivery setting.'
+                  )
+              text = text.replace(old, new, 1)
+
+          if "pages:'pages'" not in text or new not in text:
+              raise SystemExit('Static scene patch verification failed.')
+
+          path.write_text(text)
+
+          print('Static GET scene delivery configured successfully.')
+          PY
+
+      - name: Install locked dependencies
+        working-directory: source/swingverse-main
+        run: npm ci
+
+      - name: Build the game for GitHub Pages
+        working-directory: source/swingverse-main
+        run: npm run build -- --mode pages
+
+      - name: Verify game and scene files
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path('source/swingverse-main/out/pages')
+
+          required = [
+              root / 'index.html',
+              root / 'sw.js',
+              root / 'manifest.webmanifest'
+          ]
+
+          missing = [
+              str(path) for path in required
+              if not path.is_file() or path.stat().st_size == 0
+          ]
+
+          if missing:
+              raise SystemExit(
+                  'Missing built game files:\n' + '\n'.join(missing)
+              )
+
+          scene_dir = root / 'scene'
+
+          chunks = [
+              path for path in scene_dir.glob('*')
+              if path.is_file() and path.stat().st_size > 0
+          ]
+
+          if not chunks:
+              raise SystemExit(
+                  'No static scene chunks were generated.'
+              )
+
+          print(
+              f'Game verified: {len(chunks)} scene chunks found.'
+          )
+          print('Service worker and offline manifest verified.')
+          PY
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload built game
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: source/swingverse-main/out/pages
+
+  deploy:
+    name: Publish the game
+    needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy Swingverse
+        id: deployment
+        uses: actions/deploy-pages@v4
