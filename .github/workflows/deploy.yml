@@ -27,14 +27,14 @@ jobs:
           node-version: 24
 
       - name: Extract source and prepared game assets
+        shell: bash
         run: |
+          set -euo pipefail
           test -s Swingverse_Offline_Source.zip
           test -s Swingverse_Offline_Assets.zip
           mkdir -p source
           unzip -oq Swingverse_Offline_Source.zip -d source
           test -s source/swingverse-main/package.json
           unzip -oq Swingverse_Offline_Assets.zip -d source/swingverse-main
-          test -s source/swingverse-main/out/pack.bin
-          test -s source/swingverse-main/out/sound/crossings.mp3
-          for n in $(seq 0 15); do
-            test -s "source/swingverse-main/out/sound/rooftops-${n}.mp3"
+          python3 - <<'PY'
+          from pathlib import Path
